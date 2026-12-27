@@ -37,15 +37,15 @@ app downloads.
 
 ## Features
 
-| | |
-| --- | --- |
-| **Flexible inventory** | Custom types and fields, relationships, tags, photos, attachments, and variants |
-| **Stock management** | Quantities and serial numbers, location balances, inventory counts, reservations, bills of materials, and purchase orders |
-| **Mobile capture** | QR and barcode scanning, printable labels, photo batches, and native iOS and Android apps |
-| **Maps and rooms** | Geographic locations, indoor 3D placement, and LiDAR room scans through the iOS app |
-| **Team access** | Multiple organizations, configurable roles and permissions, and notifications |
-| **Integrations** | CSV/Excel/PDF exchange, a REST API, webhooks, and an opt-in MCP endpoint |
-| **Optional AI** | Item recognition, photo counting, image generation, and translations |
+|                        |                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| **Flexible inventory** | Custom types and fields, relationships, tags, photos, attachments, and variants                                           |
+| **Stock management**   | Quantities and serial numbers, location balances, inventory counts, reservations, bills of materials, and purchase orders |
+| **Mobile capture**     | QR and barcode scanning, printable labels, photo batches, and native iOS and Android apps                                 |
+| **Maps and rooms**     | Geographic locations, indoor 3D placement, and LiDAR room scans through the iOS app                                       |
+| **Team access**        | Multiple organizations, configurable roles and permissions, and notifications                                             |
+| **Integrations**       | CSV/Excel/PDF exchange, a REST API, webhooks, and an opt-in MCP endpoint                                                  |
+| **Optional AI**        | Item recognition, photo counting, image generation, and translations                                                      |
 
 See the [feature overview](https://openinventory.polyxo.de/features) for more.
 

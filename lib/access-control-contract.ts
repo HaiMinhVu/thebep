@@ -19,6 +19,10 @@ export const appPermissions = [
   "spatial.manage",
   "orders.read",
   "orders.manage",
+  "franchise.manage",
+  "franchisee.orders.manage",
+  "franchisee.catalog.read",
+  "franchisee.stock.read",
   "requests.read",
   "requests.create",
   "requests.manage",
@@ -177,6 +181,16 @@ export const permissionGroups: Array<{
     ],
   },
   {
+    key: "franchisee",
+    label: "Franchisee portal",
+    description: "Scoped ordering, catalog, and store stock access for franchisees.",
+    permissions: [
+      { key: "franchisee.orders.manage", label: "Manage store orders", description: "Create, edit, and cancel unfulfilled orders for the franchisee's stores." },
+      { key: "franchisee.catalog.read", label: "View franchise catalog", description: "Browse the catalog with central warehouse availability." },
+      { key: "franchisee.stock.read", label: "View store stock", description: "View stock held at the franchisee's stores." },
+    ],
+  },
+  {
     key: "ai",
     label: "AI actions",
     description: "Paid AI capabilities can be enabled separately for each role.",
@@ -204,6 +218,7 @@ export const permissionGroups: Array<{
       { key: "tokens.manage", label: "Manage API tokens", description: "Create and revoke workspace API credentials." },
       { key: "tokens.delegate", label: "Delegate token access", description: "Create API tokens whose scopes may exceed the creator's own permissions." },
       { key: "webhooks.manage", label: "Manage webhooks", description: "Export workspace inventory events to external endpoints and manage signing secrets and retries." },
+      { key: "franchise.manage", label: "Manage franchisees", description: "Create franchisee logins and stores, and choose the central warehouse." },
     ],
   },
 ];
@@ -223,9 +238,24 @@ const viewerPermissions: AppPermission[] = [
   "labels.read",
 ];
 
+const franchiseeRolePermissions: AppPermission[] = [
+  "franchisee.orders.manage",
+  "franchisee.catalog.read",
+  "franchisee.stock.read",
+];
+
+export const franchiseePermissions: readonly AppPermission[] =
+  franchiseeRolePermissions;
+
+export function isFranchiseePermission(permission: string) {
+  return permission.startsWith("franchisee.");
+}
+
 const editorPermissions: AppPermission[] = appPermissions.filter(
   (permission) =>
     !permission.startsWith("settings.") &&
+    !isFranchiseePermission(permission) &&
+    permission !== "franchise.manage" &&
     permission !== "users.manage" &&
     permission !== "roles.manage" &&
     permission !== "sharing.manage" &&
@@ -235,12 +265,13 @@ const editorPermissions: AppPermission[] = appPermissions.filter(
 );
 
 export const builtinRolePermissions: Record<
-  "admin" | "editor" | "viewer",
+  "admin" | "editor" | "viewer" | "franchisee",
   AppPermission[]
 > = {
   admin: [...appPermissions],
   editor: editorPermissions,
   viewer: viewerPermissions,
+  franchisee: franchiseeRolePermissions,
 };
 
 export function isAppPermission(value: unknown): value is AppPermission {
@@ -290,6 +321,8 @@ export function permissionsForScopes(scopes: readonly ApiScope[]) {
     (permission) =>
       allowed.has(permissionScope(permission)) &&
       !permission.startsWith("settings.") &&
+      !isFranchiseePermission(permission) &&
+      permission !== "franchise.manage" &&
       permission !== "users.manage" &&
       permission !== "roles.manage" &&
       permission !== "sharing.manage" &&

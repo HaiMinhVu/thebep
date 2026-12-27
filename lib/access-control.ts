@@ -35,13 +35,15 @@ export type EffectiveRole = Pick<
 };
 
 const builtinRole = (key: string): EffectiveRole | null => {
-  if (key !== "admin" && key !== "editor" && key !== "viewer") return null;
+  if (!Object.hasOwn(builtinRolePermissions, key)) return null;
+  const permissions =
+    builtinRolePermissions[key as keyof typeof builtinRolePermissions];
   return {
     key,
     name: key[0]?.toUpperCase() + key.slice(1),
     description: "",
     isSystem: true,
-    permissions: [...builtinRolePermissions[key]],
+    permissions: [...permissions],
   };
 };
 

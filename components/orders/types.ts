@@ -119,6 +119,10 @@ export type Order = {
   type: OrderType;
   contactId: string | null;
   contactName: string;
+  storeId?: string | null;
+  storeName?: string | null;
+  franchiseeId?: string | null;
+  franchiseeName?: string | null;
   reference: string | null;
   status: string;
   orderedAt: string;

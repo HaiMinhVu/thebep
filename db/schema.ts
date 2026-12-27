@@ -2429,11 +2429,120 @@ export const assemblyBuilds = pgTable(
   ],
 );
 
+export const franchisees = pgTable(
+  "franchisees",
+  {
+    organizationId: organizationIdColumn(),
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    name: varchar("name", { length: 240 }).notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: varchar("created_by", { length: 320 }),
+    updatedBy: varchar("updated_by", { length: 320 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("franchisees_organization_id_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("franchisees_organization_user_unique").on(
+      table.organizationId,
+      table.userId,
+    ),
+    index("franchisees_organization_idx").on(table.organizationId),
+    check(
+      "franchisees_name_nonempty",
+      sql`length(btrim(${table.name})) > 0`,
+    ),
+  ],
+);
+
+export const stores = pgTable(
+  "stores",
+  {
+    organizationId: organizationIdColumn(),
+    id: uuid("id").defaultRandom().primaryKey(),
+    franchiseeId: uuid("franchisee_id").notNull(),
+    name: varchar("name", { length: 240 }).notNull(),
+    locationResourceId: uuid("location_resource_id").notNull(),
+    contactId: uuid("contact_id").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: varchar("created_by", { length: 320 }),
+    updatedBy: varchar("updated_by", { length: 320 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("stores_organization_id_id_unique").on(
+      table.organizationId,
+      table.id,
+    ),
+    uniqueIndex("stores_organization_location_unique").on(
+      table.organizationId,
+      table.locationResourceId,
+    ),
+    index("stores_organization_franchisee_idx").on(
+      table.organizationId,
+      table.franchiseeId,
+    ),
+    foreignKey({
+      name: "stores_organization_franchisee_fk",
+      columns: [table.organizationId, table.franchiseeId],
+      foreignColumns: [franchisees.organizationId, franchisees.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "stores_organization_location_fk",
+      columns: [table.organizationId, table.locationResourceId],
+      foreignColumns: [resources.organizationId, resources.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "stores_organization_contact_fk",
+      columns: [table.organizationId, table.contactId],
+      foreignColumns: [contacts.organizationId, contacts.id],
+    }).onDelete("restrict"),
+    check("stores_name_nonempty", sql`length(btrim(${table.name})) > 0`),
+  ],
+);
+
+export const franchiseSettings = pgTable(
+  "franchise_settings",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    centralWarehouseResourceId: uuid("central_warehouse_resource_id").notNull(),
+    updatedBy: varchar("updated_by", { length: 320 }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: "franchise_settings_organization_warehouse_fk",
+      columns: [table.organizationId, table.centralWarehouseResourceId],
+      foreignColumns: [resources.organizationId, resources.id],
+    }).onDelete("restrict"),
+  ],
+);
+
 export const orders = pgTable(
   "orders",
   {
     organizationId: organizationIdColumn(),
     id: uuid("id").defaultRandom().primaryKey(),
+    storeId: uuid("store_id"),
     type: varchar("type", { length: 16 })
       .$type<OrderType>()
       .notNull()
@@ -2478,6 +2587,12 @@ export const orders = pgTable(
       columns: [table.organizationId, table.contactId],
       foreignColumns: [contacts.organizationId, contacts.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "orders_organization_store_fk",
+      columns: [table.organizationId, table.storeId],
+      foreignColumns: [stores.organizationId, stores.id],
+    }).onDelete("restrict"),
+    index("orders_store_id_idx").on(table.organizationId, table.storeId),
     index("orders_type_status_idx").on(
       table.organizationId,
       table.type,

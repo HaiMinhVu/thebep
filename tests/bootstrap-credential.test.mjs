@@ -27,7 +27,14 @@ test("production bootstrap accepts only explicit one-time credentials", () => {
       BOOTSTRAP_ADMIN_PASSWORD: "short",
       BOOTSTRAP_ADMIN_PASSWORD_ONCE: "true",
     }).errors.join(" "),
-    /at least 12 characters/,
+    /at least 6 characters/,
+  );
+  assert.deepEqual(
+    validateBootstrapCredential({
+      BOOTSTRAP_ADMIN_PASSWORD: "sixchr",
+      BOOTSTRAP_ADMIN_PASSWORD_ONCE: "true",
+    }).errors,
+    [],
   );
   assert.match(
     validateBootstrapCredential({

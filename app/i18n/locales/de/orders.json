@@ -27,6 +27,8 @@
     "create": "Vorgang erstellen",
     "cancel": "Abbrechen",
     "cancelOrder": "Vorgang stornieren",
+    "editOrder": "Bestellung bearbeiten",
+    "saveOrder": "Änderungen speichern",
     "removeLine": "{{name}} entfernen",
     "manageUnits": "Seriennummern",
     "reserve": "Reservieren",
@@ -156,6 +158,7 @@
     "issue": "{{quantity}} × {{name}} wurde ausgegeben.",
     "return": "{{quantity}} × {{name}} wurde zurückgenommen.",
     "cancelled": "Vorgang wurde storniert.",
+    "updated": "Bestellung aktualisiert.",
     "unit": {
       "reserve": "{{code}} wurde reserviert.",
       "release": "{{code}} wurde wieder freigegeben.",

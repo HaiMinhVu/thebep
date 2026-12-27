@@ -130,6 +130,7 @@ export const config = {
     "/notifications/:path*",
     "/requests/:path*",
     "/settings/:path*",
+    "/franchise/:path*",
     // API handlers authenticate independently. Running uploads through Proxy
     // truncates their multipart bodies at Next.js's default 10 MB buffer limit.
     "/((?!api(?:/|$)|_next(?:/|$)).*)",

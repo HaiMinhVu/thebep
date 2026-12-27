@@ -23,12 +23,15 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const rawType = url.searchParams.get("type");
   const rawStatus = url.searchParams.get("status");
+  const rawStoreId = url.searchParams.get("storeId");
   const type = rawType ? orderTypeSchema.safeParse(rawType) : null;
   const status = rawStatus ? z.enum(orderStatuses).safeParse(rawStatus) : null;
+  const storeId = rawStoreId ? z.string().uuid().safeParse(rawStoreId) : null;
   const limit = Number(url.searchParams.get("limit") ?? "100");
   if (
     (type && !type.success) ||
     (status && !status.success) ||
+    (storeId && !storeId.success) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 100
@@ -40,6 +43,7 @@ export async function GET(request: Request) {
       await listOrders(authorization.identity.organizationId, {
         type: type?.success ? type.data : undefined,
         status: status?.success ? status.data : undefined,
+        storeIds: storeId?.success ? [storeId.data] : undefined,
         limit,
       }),
     );

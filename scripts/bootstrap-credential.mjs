@@ -18,8 +18,8 @@ export function validateBootstrapCredential(environment = process.env) {
       "BOOTSTRAP_ADMIN_PASSWORD requires BOOTSTRAP_ADMIN_PASSWORD_ONCE=true, or use a bcrypt hash.",
     );
   }
-  if (password && password.length < 12) {
-    errors.push("BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters.");
+  if (password && password.length < 6) {
+    errors.push("BOOTSTRAP_ADMIN_PASSWORD must contain at least 6 characters.");
   }
   if (password && value(environment, "BOOTSTRAP_ADMIN_PASSWORD_HASH")) {
     errors.push(

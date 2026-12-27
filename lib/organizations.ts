@@ -52,6 +52,12 @@ const systemRoles = [
     name: "Viewer",
     description: "Read-only access to inventory and operational records.",
   },
+  {
+    key: "franchisee",
+    name: "Franchisee",
+    description:
+      "Orders stock from the central warehouse for their own stores and views the catalog and store stock.",
+  },
 ] as const;
 
 // New organizations are seeded from immutable application-owned templates.

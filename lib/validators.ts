@@ -24,7 +24,7 @@ import { resourceSlugsSchema } from "@/lib/resource-slug-contract";
 
 const passwordSchema = z
   .string()
-  .min(12, "Password must contain at least 12 characters.")
+  .min(6, "Password must contain at least 6 characters.")
   .max(72, "Password must contain at most 72 characters.")
   .refine(
     (value) => new TextEncoder().encode(value).length <= 72,

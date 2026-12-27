@@ -5,7 +5,13 @@ import { cookies, headers } from "next/headers";
 import { createHash } from "node:crypto";
 
 import { auth, demoAccessEnabled } from "@/auth";
-import { apiTokens, users, type ResourceRecord, type UserRole } from "@/db/schema";
+import {
+  apiTokens,
+  franchisees,
+  users,
+  type ResourceRecord,
+  type UserRole,
+} from "@/db/schema";
 import type { ApiScope } from "@/lib/auth-roles";
 import {
   conditionalScopesForRole,
@@ -17,6 +23,7 @@ import {
   ruleGrantsResourcePermission,
 } from "@/lib/access-control";
 import {
+  isFranchiseePermission,
   isResourceRulePermission,
   permissionScope,
   type AppPermission,
@@ -71,9 +78,30 @@ export type RequestIdentity = {
   inventoryPageSize: InventoryPageSize;
   developerMode: boolean;
   isSuperAdmin: boolean;
+  franchiseeId: string | null;
+  franchiseeName: string | null;
   userId?: string;
   tokenId?: string;
 };
+
+// Franchisee identities are confined to their own portal API surface.
+const franchiseeAllowedApiPrefixes = [
+  "/api/v1/franchise/",
+  "/api/v1/auth/",
+  "/api/v1/organizations/",
+];
+
+function isFranchiseeScopedRole(
+  roleKey: string,
+  permissions: readonly AppPermission[],
+) {
+  if (roleKey === "franchisee") return true;
+  return (
+    permissions.some((permission) => isFranchiseePermission(permission)) &&
+    !permissions.includes("users.manage") &&
+    !permissions.includes("inventory.read")
+  );
+}
 
 export const hashApiToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
@@ -190,6 +218,23 @@ async function identityForUser(options: {
     selected.isReadOnly,
   );
   const organization = identityOrganization(selected);
+  let franchiseeId: string | null = null;
+  let franchiseeName: string | null = null;
+  if (isFranchiseeScopedRole(effectiveRole.key, permissions)) {
+    const [franchisee] = await db
+      .select({ id: franchisees.id, name: franchisees.name })
+      .from(franchisees)
+      .where(
+        and(
+          eq(franchisees.organizationId, selected.id),
+          eq(franchisees.userId, options.user.id),
+          eq(franchisees.isActive, true),
+        ),
+      )
+      .limit(1);
+    franchiseeId = franchisee?.id ?? null;
+    franchiseeName = franchisee?.name ?? null;
+  }
 
   return {
     kind: options.kind,
@@ -205,6 +250,8 @@ async function identityForUser(options: {
     inventoryPageSize: normalizeInventoryPageSize(options.user.inventoryPageSize),
     developerMode: options.user.developerMode,
     isSuperAdmin: isSuperAdminEmail(options.user.email),
+    franchiseeId,
+    franchiseeName,
     userId: options.user.id,
     ...(options.tokenId ? { tokenId: options.tokenId } : {}),
   } satisfies RequestIdentity;
@@ -327,6 +374,8 @@ export async function getRequestIdentity(
       inventoryPageSize: DEFAULT_INVENTORY_PAGE_SIZE,
       developerMode: false,
       isSuperAdmin: false,
+      franchiseeId: null,
+      franchiseeName: null,
       tokenId: token.id,
     } satisfies RequestIdentity;
     if (!organization.isReadOnly) {
@@ -440,6 +489,22 @@ export async function requireIdentity(
       identity: null,
       response: Response.json({ error: "Unauthorized" }, { status: 401 }),
     } as const;
+  }
+  if (identity.franchiseeId) {
+    const pathname = new URL(request.url).pathname;
+    if (
+      !franchiseeAllowedApiPrefixes.some((prefix) =>
+        pathname.startsWith(prefix),
+      )
+    ) {
+      return {
+        identity: null,
+        response: Response.json(
+          { error: "Franchisee accounts can only use the franchise portal." },
+          { status: 403 },
+        ),
+      } as const;
+    }
   }
   if (!identity.scopes.includes(scope)) {
     return {

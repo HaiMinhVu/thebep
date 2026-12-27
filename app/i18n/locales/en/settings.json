@@ -59,6 +59,11 @@
       "metaDescription": "Create and manage public links for inventory.",
       "description": "Publish all inventory, a custom-field filtered view, or one item through a revocable public link."
     },
+    "franchisees": {
+      "title": "Franchisees & stores",
+      "metaDescription": "Manage franchisee logins, stores, and the central warehouse.",
+      "description": "Create one login per franchisee, assign stores to their stock locations, and choose the central warehouse that fulfils their orders."
+    },
     "notifications": {
       "title": "Notifications",
       "metaDescription": "Configure quiet inventory notifications and digests.",
@@ -910,7 +915,7 @@
     "email": "Email address",
     "emailPlaceholder": "ada@example.com",
     "temporaryPassword": "Temporary password",
-    "passwordPlaceholder": "At least 12 characters",
+    "passwordPlaceholder": "At least 6 characters",
     "showPassword": "Show password",
     "hidePassword": "Hide password",
     "role": "Role",

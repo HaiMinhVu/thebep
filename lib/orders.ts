@@ -3,12 +3,15 @@ import "server-only";
 import { prepareOrderHandover, recordOrderLoanHandover } from "@/lib/order-loan-handovers";
 import { HandoverBodyError } from "@/lib/loan-handover-contract";
 
-import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 
 import {
   assemblyBuildComponents,
   contacts,
+  franchisees,
+  franchiseSettings,
   inventoryAssignments,
+  inventoryTypeDefinitions,
   orderLineUnits,
   orderLoanHandovers,
   orderLines,
@@ -17,6 +20,7 @@ import {
   stockMovements,
   stockSettings,
   stockUnits,
+  stores,
   type OrderRecord,
   type OrderLineUnitStatus,
   type OrderStatus,
@@ -217,10 +221,17 @@ const lineDto = (line: OrderLineDtoInput) => {
   };
 };
 
+type OrderStoreMeta = {
+  storeName: string;
+  franchiseeId: string;
+  franchiseeName: string;
+};
+
 const orderDto = (
   order: OrderRecord,
   rows: OrderLineDtoInput[],
   shipments: ShipmentDto[] = [],
+  storeMeta: OrderStoreMeta | null = null,
 ) => {
   const lines = rows.map(lineDto);
   const status =
@@ -237,6 +248,10 @@ const orderDto = (
     type: order.type,
     contactId: order.contactId,
     contactName: order.contactName,
+    storeId: order.storeId ?? null,
+    storeName: storeMeta?.storeName ?? null,
+    franchiseeId: storeMeta?.franchiseeId ?? null,
+    franchiseeName: storeMeta?.franchiseeName ?? null,
     reference: order.reference,
     status,
     orderedAt: order.orderedAt.toISOString(),
@@ -357,14 +372,65 @@ async function loadOrderLines(
   }));
 }
 
+async function loadStoreMeta(
+  organizationId: string,
+  storeIds: string[],
+  database: OrderReader = db,
+) {
+  const ids = Array.from(new Set(storeIds));
+  if (!ids.length) return new Map<string, OrderStoreMeta>();
+  const rows = await database
+    .select({
+      id: stores.id,
+      storeName: stores.name,
+      franchiseeId: stores.franchiseeId,
+      franchiseeName: franchisees.name,
+    })
+    .from(stores)
+    .innerJoin(
+      franchisees,
+      and(
+        eq(franchisees.organizationId, organizationId),
+        eq(franchisees.id, stores.franchiseeId),
+      ),
+    )
+    .where(
+      and(
+        eq(stores.organizationId, organizationId),
+        inArray(stores.id, ids),
+      ),
+    );
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        storeName: row.storeName,
+        franchiseeId: row.franchiseeId,
+        franchiseeName: row.franchiseeName,
+      },
+    ]),
+  );
+}
+
 export async function listOrders(
   organizationId: string,
-  options: { type?: OrderType; status?: OrderStatus; limit?: number } = {},
+  options: {
+    type?: OrderType;
+    status?: OrderStatus;
+    limit?: number;
+    storeIds?: string[];
+  } = {},
 ) {
+  if (options.storeIds && options.storeIds.length === 0) {
+    return { orders: [] };
+  }
   return db.transaction(async (transaction) => {
     const conditions = [eq(orders.organizationId, organizationId)];
     if (options.type) conditions.push(eq(orders.type, options.type));
     if (options.status) conditions.push(eq(orders.status, options.status));
+    if (options.storeIds) {
+      conditions.push(inArray(orders.storeId, options.storeIds));
+    }
     const rows = await transaction
       .select()
       .from(orders)
@@ -381,6 +447,11 @@ export async function listOrders(
       rows.map((row) => row.id),
       transaction,
     );
+    const storeMeta = await loadStoreMeta(
+      organizationId,
+      rows.flatMap((row) => (row.storeId ? [row.storeId] : [])),
+      transaction,
+    );
     const byOrder = new Map<string, OrderLineDtoInput[]>();
     for (const line of lineRows) {
       const current = byOrder.get(line.orderId) ?? [];
@@ -393,6 +464,7 @@ export async function listOrders(
           row,
           byOrder.get(row.id) ?? [],
           shipmentsByOrder.get(row.id) ?? [],
+          row.storeId ? (storeMeta.get(row.storeId) ?? null) : null,
         ),
       ),
     };
@@ -418,7 +490,17 @@ export async function getOrder(organizationId: string, orderId: string) {
       [orderId],
       transaction,
     );
-    return orderDto(order, lines, shipmentsByOrder.get(orderId) ?? []);
+    const storeMeta = await loadStoreMeta(
+      organizationId,
+      order.storeId ? [order.storeId] : [],
+      transaction,
+    );
+    return orderDto(
+      order,
+      lines,
+      shipmentsByOrder.get(orderId) ?? [],
+      order.storeId ? (storeMeta.get(order.storeId) ?? null) : null,
+    );
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -622,10 +704,170 @@ export async function createOrder(
   }
 }
 
+export type StoreOrderCreateInput = {
+  storeId: string;
+  contactId: string;
+  reference?: string | null;
+  note?: string;
+  lines: Array<{ resourceId: string; quantity: number; note?: string }>;
+};
+
+/**
+ * Creates a confirmed sales order for a franchisee store. The customer
+ * contact is always the store's contact, and prices are informational only
+ * (store orders never post revenue).
+ */
+export async function createStoreOrder(
+  organizationId: string,
+  input: StoreOrderCreateInput,
+  actor: string,
+  idempotency: IdempotencyInput,
+) {
+  const resourceIds = input.lines.map((line) => line.resourceId);
+  if (new Set(resourceIds).size !== resourceIds.length) {
+    throw new OrderOperationError(
+      "Each inventory item may appear only once in an order.",
+      422,
+    );
+  }
+  const validateReplay = (existing: OrderRecord) => {
+    if (
+      existing.createdBy !== actor ||
+      existing.requestHash !== idempotency.requestHash
+    ) {
+      throw new OrderOperationError(
+        "That Idempotency-Key was already used by another actor or payload.",
+        409,
+      );
+    }
+    return { response: existing.response, replayed: true } as const;
+  };
+  const [existing] = await db
+    .select()
+    .from(orders)
+    .where(
+      and(
+        eq(orders.organizationId, organizationId),
+        eq(orders.idempotencyKey, idempotency.key),
+      ),
+    )
+    .limit(1);
+  if (existing) return validateReplay(existing);
+
+  try {
+    return await db.transaction(async (transaction) => {
+      const contact = await loadContactForOrder(
+        organizationId,
+        input.contactId,
+        "sale",
+        transaction,
+      );
+      const resourceRows = await transaction
+        .select({ id: resources.id })
+        .from(resources)
+        .innerJoin(
+          inventoryTypeDefinitions,
+          and(
+            eq(inventoryTypeDefinitions.organizationId, organizationId),
+            eq(inventoryTypeDefinitions.key, resources.type),
+            eq(inventoryTypeDefinitions.canContain, false),
+            isNull(inventoryTypeDefinitions.archivedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(resources.organizationId, organizationId),
+            ne(resources.status, "archived"),
+            inArray(resources.id, [...resourceIds].sort()),
+          ),
+        )
+        .orderBy(asc(resources.id))
+        .for("update");
+      if (resourceRows.length !== resourceIds.length) {
+        throw new OrderOperationError(
+          "One or more order items are not orderable in this organization.",
+          422,
+        );
+      }
+      const now = new Date();
+      const [order] = await transaction
+        .insert(orders)
+        .values({
+          organizationId,
+          storeId: input.storeId,
+          type: "sale",
+          contactId: contact.id,
+          contactName: contact.company ?? contact.name,
+          reference: input.reference || null,
+          status: "confirmed",
+          orderedAt: now,
+          expectedAt: null,
+          note: input.note ?? "",
+          idempotencyKey: idempotency.key,
+          requestHash: idempotency.requestHash,
+          response: {},
+          createdBy: actor,
+        })
+        .returning();
+      await transaction.insert(orderLines).values(
+        input.lines.map((line) => ({
+          organizationId,
+          orderId: order.id,
+          resourceId: line.resourceId,
+          orderedQuantity: line.quantity,
+          unitPriceCents: null,
+          priceCurrency: null,
+          expectedAt: null,
+          note: line.note ?? "",
+        })),
+      );
+      const lines = await loadOrderLines(
+        organizationId,
+        [order.id],
+        transaction,
+      );
+      const storeMeta = await loadStoreMeta(
+        organizationId,
+        [input.storeId],
+        transaction,
+      );
+      const saved = orderDto(
+        order,
+        lines,
+        [],
+        storeMeta.get(input.storeId) ?? null,
+      );
+      const response = JSON.parse(JSON.stringify({ order: saved })) as Record<
+        string,
+        unknown
+      >;
+      await transaction
+        .update(orders)
+        .set({ response })
+        .where(eq(orders.id, order.id));
+      return { response, replayed: false } as const;
+    });
+  } catch (error) {
+    const [winner] = await db
+      .select()
+      .from(orders)
+      .where(
+        and(
+          eq(orders.organizationId, organizationId),
+          eq(orders.idempotencyKey, idempotency.key),
+        ),
+      )
+      .limit(1);
+    if (winner) return validateReplay(winner);
+    throw error;
+  }
+}
+
 export async function updateOrder(
   organizationId: string,
   orderId: string,
   patch: OrderPatchRequest,
+  options: { allowedStoreIds?: string[] } = {},
 ) {
   const changed = await db.transaction(async (transaction) => {
     const [order] = await transaction
@@ -640,6 +882,12 @@ export async function updateOrder(
       .limit(1)
       .for("update");
     if (!order) return false;
+    if (
+      options.allowedStoreIds &&
+      (!order.storeId || !options.allowedStoreIds.includes(order.storeId))
+    ) {
+      return false;
+    }
     if (
       patch.status &&
       !isOrderStatusForType(order.type, patch.status)
@@ -657,6 +905,66 @@ export async function updateOrder(
       throw new OrderOperationError(
         "A completed or cancelled order cannot be reopened.",
         409,
+      );
+    }
+    const currentLinesForGuard = await transaction
+      .select({
+        orderedQuantity: orderLines.orderedQuantity,
+        fulfilledQuantity: orderLines.fulfilledQuantity,
+        returnedQuantity: orderLines.returnedQuantity,
+      })
+      .from(orderLines)
+      .where(
+        and(
+          eq(orderLines.organizationId, organizationId),
+          eq(orderLines.orderId, orderId),
+        ),
+      );
+    const hasStockProgress = currentLinesForGuard.some(
+      (line) => line.fulfilledQuantity > 0 || line.returnedQuantity > 0,
+    );
+    if (order.storeId) {
+      if (patch.contactId && patch.contactId !== order.contactId) {
+        throw new OrderOperationError(
+          "Store orders always use the customer contact of their store.",
+          422,
+        );
+      }
+      if (patch.status !== undefined && patch.status !== order.status) {
+        if (patch.status !== "cancelled") {
+          throw new OrderOperationError(
+            "Store order status is updated by issuing or returning stock.",
+            422,
+          );
+        }
+        if (hasStockProgress) {
+          throw new OrderOperationError(
+            "Only unfulfilled store orders can be cancelled.",
+            409,
+          );
+        }
+      }
+      if (patch.lines) {
+        if (order.status === "cancelled") {
+          throw new OrderOperationError(
+            "A cancelled order cannot be changed.",
+            409,
+          );
+        }
+        if (
+          hasStockProgress ||
+          !["confirmed", "draft"].includes(order.status)
+        ) {
+          throw new OrderOperationError(
+            "Only unfulfilled store orders can change their items.",
+            409,
+          );
+        }
+      }
+    } else if (patch.lines) {
+      throw new OrderOperationError(
+        "Only store orders support replacing order items.",
+        422,
       );
     }
     if (patch.status === "cancelled" && order.type === "loan") {
@@ -717,14 +1025,88 @@ export async function updateOrder(
         422,
       );
     }
-    const contact = patch.contactId
-      ? await loadContactForOrder(
-          organizationId,
-          patch.contactId,
-          order.type,
-          transaction,
+    const contact =
+      patch.contactId && !order.storeId
+        ? await loadContactForOrder(
+            organizationId,
+            patch.contactId,
+            order.type,
+            transaction,
+          )
+        : null;
+    if (patch.lines) {
+      const [unitLink] = await transaction
+        .select({ id: orderLineUnits.id })
+        .from(orderLineUnits)
+        .innerJoin(
+          orderLines,
+          and(
+            eq(orderLines.organizationId, organizationId),
+            eq(orderLines.id, orderLineUnits.orderLineId),
+          ),
         )
-      : null;
+        .where(
+          and(
+            eq(orderLineUnits.organizationId, organizationId),
+            eq(orderLines.orderId, orderId),
+          ),
+        )
+        .limit(1);
+      if (unitLink) {
+        throw new OrderOperationError(
+          "This order already has serialized unit history and cannot change its items.",
+          409,
+        );
+      }
+      const replacementIds = [...new Set(patch.lines.map((line) => line.resourceId))].sort();
+      const foundResources = await transaction
+        .select({ id: resources.id })
+        .from(resources)
+        .innerJoin(
+          inventoryTypeDefinitions,
+          and(
+            eq(inventoryTypeDefinitions.organizationId, organizationId),
+            eq(inventoryTypeDefinitions.key, resources.type),
+            eq(inventoryTypeDefinitions.canContain, false),
+            isNull(inventoryTypeDefinitions.archivedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(resources.organizationId, organizationId),
+            ne(resources.status, "archived"),
+            inArray(resources.id, replacementIds),
+          ),
+        )
+        .orderBy(asc(resources.id))
+        .for("update");
+      if (foundResources.length !== replacementIds.length) {
+        throw new OrderOperationError(
+          "One or more order items are not orderable in this organization.",
+          422,
+        );
+      }
+      await transaction
+        .delete(orderLines)
+        .where(
+          and(
+            eq(orderLines.organizationId, organizationId),
+            eq(orderLines.orderId, orderId),
+          ),
+        );
+      await transaction.insert(orderLines).values(
+        patch.lines.map((line) => ({
+          organizationId,
+          orderId,
+          resourceId: line.resourceId,
+          orderedQuantity: line.quantity,
+          unitPriceCents: null,
+          priceCurrency: null,
+          expectedAt: null,
+          note: line.note ?? "",
+        })),
+      );
+    }
     await transaction
       .update(orders)
       .set({
@@ -763,6 +1145,74 @@ export async function updateOrder(
   return changed ? getOrder(organizationId, orderId) : null;
 }
 
+type StoreOrderContext = {
+  storeId: string;
+  storeName: string;
+  storeLocationId: string;
+  storeIsActive: boolean;
+  centralWarehouseId: string;
+  centralWarehouseName: string;
+};
+
+async function loadStoreOrderContext(
+  organizationId: string,
+  storeId: string,
+): Promise<StoreOrderContext> {
+  const [store] = await db
+    .select({
+      id: stores.id,
+      name: stores.name,
+      locationResourceId: stores.locationResourceId,
+      isActive: stores.isActive,
+    })
+    .from(stores)
+    .where(
+      and(
+        eq(stores.organizationId, organizationId),
+        eq(stores.id, storeId),
+      ),
+    )
+    .limit(1);
+  if (!store) {
+    throw new OrderOperationError(
+      "The store for this order no longer exists.",
+      404,
+    );
+  }
+  const [settings] = await db
+    .select({
+      centralWarehouseResourceId:
+        franchiseSettings.centralWarehouseResourceId,
+    })
+    .from(franchiseSettings)
+    .where(eq(franchiseSettings.organizationId, organizationId))
+    .limit(1);
+  if (!settings) {
+    throw new OrderOperationError(
+      "Set a central warehouse before fulfilling store orders.",
+      422,
+    );
+  }
+  const [warehouse] = await db
+    .select({ name: resources.name })
+    .from(resources)
+    .where(
+      and(
+        eq(resources.organizationId, organizationId),
+        eq(resources.id, settings.centralWarehouseResourceId),
+      ),
+    )
+    .limit(1);
+  return {
+    storeId: store.id,
+    storeName: store.name,
+    storeLocationId: store.locationResourceId,
+    storeIsActive: store.isActive,
+    centralWarehouseId: settings.centralWarehouseResourceId,
+    centralWarehouseName: warehouse?.name ?? "central warehouse",
+  };
+}
+
 export async function executeOrderLineMovement(
   organizationId: string,
   orderId: string,
@@ -796,29 +1246,61 @@ export async function executeOrderLineMovement(
 
   const handover = await prepareOrderHandover(initial.order.type, input.action, input.handover);
   const isReturn = input.action === "return";
+  const storeContext = initial.order.storeId
+    ? await loadStoreOrderContext(organizationId, initial.order.storeId)
+    : null;
+  if (storeContext && !isReturn && !storeContext.storeIsActive) {
+    throw new OrderOperationError(
+      "This store is inactive and cannot receive stock.",
+      422,
+    );
+  }
   const totalPriceCents =
-    !isReturn && initial.order.type === "sale" && initial.line.unitPriceCents !== null
+    !storeContext && !isReturn && initial.order.type === "sale" && initial.line.unitPriceCents !== null
       ? -(initial.line.unitPriceCents * input.quantity)
       : null;
+  const movementInput = storeContext
+    ? {
+        delta: 0,
+        quantity: input.quantity,
+        type: "transfer",
+        contactId: initial.order.contactId,
+        reason: `${isReturn ? "Returned from" : "Issued to"} ${storeContext.storeName} for ${initial.order.reference ?? initial.order.contactName}`.slice(
+          0,
+          240,
+        ),
+        note: input.note ?? "",
+        location: null,
+        fromLocationResourceId: isReturn
+          ? storeContext.storeLocationId
+          : storeContext.centralWarehouseId,
+        toLocationResourceId: isReturn
+          ? storeContext.centralWarehouseId
+          : storeContext.storeLocationId,
+        occurredAt: input.occurredAt ? new Date(input.occurredAt) : undefined,
+        totalPriceCents: null,
+        priceCurrency: null,
+      }
+    : {
+        delta: isReturn ? input.quantity : -input.quantity,
+        quantity: input.quantity,
+        type: input.action,
+        contactId: initial.order.contactId,
+        reason: `${isReturn ? "Returned" : "Issued"} for ${initial.order.reference ?? initial.order.contactName}`.slice(
+          0,
+          240,
+        ),
+        note: input.note ?? "",
+        location: input.location ?? null,
+        occurredAt: input.occurredAt ? new Date(input.occurredAt) : undefined,
+        totalPriceCents,
+        priceCurrency:
+          totalPriceCents === null ? null : initial.line.priceCurrency,
+      };
   const movementResult = await bookStockMovement(
     organizationId,
     initial.line.resourceId,
-    {
-      delta: isReturn ? input.quantity : -input.quantity,
-      quantity: input.quantity,
-      type: input.action,
-      contactId: initial.order.contactId,
-      reason: `${isReturn ? "Returned" : "Issued"} for ${initial.order.reference ?? initial.order.contactName}`.slice(
-        0,
-        240,
-      ),
-      note: input.note ?? "",
-      location: input.location ?? null,
-      occurredAt: input.occurredAt ? new Date(input.occurredAt) : undefined,
-      totalPriceCents,
-      priceCurrency:
-        totalPriceCents === null ? null : initial.line.priceCurrency,
-    },
+    movementInput,
     actor,
     idempotency,
     async (transaction, movement) => {
@@ -1038,6 +1520,7 @@ export async function listOrderLineUnits(
         code: stockUnits.code,
         status: stockUnits.status,
         location: stockUnits.location,
+        locationResourceId: stockUnits.locationResourceId,
       })
       .from(stockUnits)
       .where(
@@ -1048,6 +1531,18 @@ export async function listOrderLineUnits(
         ),
       )
       .orderBy(asc(stockUnits.code));
+    let centralWarehouseId: string | null = null;
+    if (context.order.storeId) {
+      const [settings] = await transaction
+        .select({
+          centralWarehouseResourceId:
+            franchiseSettings.centralWarehouseResourceId,
+        })
+        .from(franchiseSettings)
+        .where(eq(franchiseSettings.organizationId, organizationId))
+        .limit(1);
+      centralWarehouseId = settings?.centralWarehouseResourceId ?? null;
+    }
     return {
       line: {
         id: context.line.id,
@@ -1057,19 +1552,35 @@ export async function listOrderLineUnits(
         fulfilledQuantity: context.line.fulfilledQuantity,
         returnedQuantity: context.line.returnedQuantity,
       },
-      availableUnits: availableRows.filter(
-        (unit) =>
-          !unavailableIds.has(unit.id) && !currentLineIds.has(unit.id),
-      ),
+      availableUnits: availableRows
+        .filter(
+          (unit) =>
+            !unavailableIds.has(unit.id) &&
+            !currentLineIds.has(unit.id) &&
+            (!context.order.storeId ||
+              (centralWarehouseId !== null &&
+                unit.locationResourceId === centralWarehouseId)),
+        )
+        .map(({ locationResourceId: _locationResourceId, ...unit }) => unit),
       assignments: assignments.map(orderLineUnitDto),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
 function assertSerializedActionAllowed(
-  order: Pick<OrderRecord, "type" | "status">,
+  order: Pick<OrderRecord, "type" | "status" | "storeId">,
   action: OrderLineUnitActionRequest["action"],
 ) {
+  if (order.storeId) {
+    if (action === "reserve" || action === "release") {
+      throw new OrderOperationError(
+        "Store orders do not reserve stock. Issue units directly from the central warehouse.",
+        422,
+      );
+    }
+    assertOrderMovementAllowed(order, action);
+    return;
+  }
   if (action === "issue" || action === "return") {
     assertOrderMovementAllowed(order, action);
     return;
@@ -1092,6 +1603,405 @@ function assertSerializedActionAllowed(
   }
 }
 
+async function executeStoreOrderLineUnitAction(
+  organizationId: string,
+  orderId: string,
+  lineId: string,
+  initial: Awaited<ReturnType<typeof loadSerializedLineContext>>,
+  input: OrderLineUnitActionRequest,
+  actor: string,
+) {
+  assertSerializedActionAllowed(initial.order, input.action);
+  if (input.action !== "issue" && input.action !== "return") {
+    throw new OrderOperationError(
+      "Store orders only support issuing and returning serialized units.",
+      422,
+    );
+  }
+  const action = input.action;
+  await prepareOrderHandover(initial.order.type, action, input.handover);
+  const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  const unitIds = [...input.unitIds].sort();
+
+  const outcome = await db.transaction(async (transaction) => {
+    const [resource] = await transaction
+      .select({
+        id: resources.id,
+        name: resources.name,
+        quantity: resources.quantity,
+      })
+      .from(resources)
+      .where(
+        and(
+          eq(resources.organizationId, organizationId),
+          eq(resources.id, initial.line.resourceId),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    const [order] = await transaction
+      .select()
+      .from(orders)
+      .where(
+        and(
+          eq(orders.organizationId, organizationId),
+          eq(orders.id, orderId),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    const [line] = await transaction
+      .select()
+      .from(orderLines)
+      .where(
+        and(
+          eq(orderLines.organizationId, organizationId),
+          eq(orderLines.id, lineId),
+          eq(orderLines.orderId, orderId),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!resource || !order || !line) {
+      throw new OrderOperationError("Order line not found.", 404);
+    }
+    if (!order.storeId) {
+      throw new OrderOperationError("This is not a store order.", 422);
+    }
+    if (order.type === "purchase") {
+      throw new OrderOperationError("Store orders are sales orders.", 422);
+    }
+    assertSerializedActionAllowed(order, action);
+    const [store] = await transaction
+      .select({
+        id: stores.id,
+        name: stores.name,
+        locationResourceId: stores.locationResourceId,
+        isActive: stores.isActive,
+      })
+      .from(stores)
+      .where(
+        and(
+          eq(stores.organizationId, organizationId),
+          eq(stores.id, order.storeId),
+        ),
+      )
+      .limit(1);
+    if (!store) {
+      throw new OrderOperationError(
+        "The store for this order no longer exists.",
+        404,
+      );
+    }
+    const [settings] = await transaction
+      .select({
+        centralWarehouseResourceId:
+          franchiseSettings.centralWarehouseResourceId,
+      })
+      .from(franchiseSettings)
+      .where(eq(franchiseSettings.organizationId, organizationId))
+      .limit(1);
+    if (!settings) {
+      throw new OrderOperationError(
+        "Set a central warehouse before fulfilling store orders.",
+        422,
+      );
+    }
+    if (action === "issue" && !store.isActive) {
+      throw new OrderOperationError(
+        "This store is inactive and cannot receive stock.",
+        422,
+      );
+    }
+    const [stockSetting] = await transaction
+      .select({ trackingMode: stockSettings.trackingMode })
+      .from(stockSettings)
+      .where(
+        and(
+          eq(stockSettings.organizationId, organizationId),
+          eq(stockSettings.resourceId, resource.id),
+        ),
+      )
+      .limit(1);
+    if ((stockSetting?.trackingMode ?? "bulk") !== "serialized") {
+      throw new OrderOperationError(
+        "This order line no longer uses serialized stock tracking.",
+        409,
+      );
+    }
+    const units = await transaction
+      .select()
+      .from(stockUnits)
+      .where(
+        and(
+          eq(stockUnits.organizationId, organizationId),
+          eq(stockUnits.resourceId, line.resourceId),
+          inArray(stockUnits.id, unitIds),
+        ),
+      )
+      .orderBy(asc(stockUnits.id))
+      .for("update");
+    if (units.length !== unitIds.length) {
+      throw new OrderOperationError(
+        "One or more serialized units do not belong to this order line.",
+        422,
+      );
+    }
+    const links = await transaction
+      .select()
+      .from(orderLineUnits)
+      .where(
+        and(
+          eq(orderLineUnits.organizationId, organizationId),
+          eq(orderLineUnits.orderLineId, lineId),
+          inArray(orderLineUnits.stockUnitId, unitIds),
+        ),
+      )
+      .orderBy(asc(orderLineUnits.stockUnitId))
+      .for("update");
+    const linksByUnit = new Map(links.map((link) => [link.stockUnitId, link]));
+
+    const changes: Array<{
+      unit: (typeof units)[number];
+      link: (typeof links)[number] | null;
+      nextLocationResourceId: string;
+    }> = [];
+    for (const unit of units) {
+      const link = linksByUnit.get(unit.id);
+      if (action === "issue") {
+        if (link?.status === "fulfilled") continue;
+        if (link?.status === "returned") {
+          throw new OrderOperationError(
+            `Unit ${unit.code} was already returned on this order line.`,
+            409,
+          );
+        }
+        if (link) {
+          throw new OrderOperationError(
+            `Unit ${unit.code} cannot be issued on this order line.`,
+            409,
+          );
+        }
+        if (unit.status !== "available") {
+          throw new OrderOperationError(
+            `Unit ${unit.code} is ${unit.status} and cannot be issued.`,
+            409,
+          );
+        }
+        if (unit.locationResourceId !== settings.centralWarehouseResourceId) {
+          throw new OrderOperationError(
+            `Unit ${unit.code} is not available at the central warehouse.`,
+            409,
+          );
+        }
+        changes.push({
+          unit,
+          link: null,
+          nextLocationResourceId: store.locationResourceId,
+        });
+        continue;
+      }
+      if (link?.status === "returned") continue;
+      if (!link || link.status !== "fulfilled") {
+        throw new OrderOperationError(
+          `Unit ${unit.code} was not fulfilled on this order line.`,
+          409,
+        );
+      }
+      if (unit.status !== "available") {
+        throw new OrderOperationError(
+          `Unit ${unit.code} is ${unit.status}; resolve its stock state before returning it.`,
+          409,
+        );
+      }
+      if (unit.locationResourceId !== store.locationResourceId) {
+        throw new OrderOperationError(
+          `Unit ${unit.code} is no longer located at ${store.name}.`,
+          409,
+        );
+      }
+      changes.push({
+        unit,
+        link,
+        nextLocationResourceId: settings.centralWarehouseResourceId,
+      });
+    }
+    if (
+      action === "issue" &&
+      changes.length > line.orderedQuantity - line.fulfilledQuantity
+    ) {
+      throw new OrderOperationError(
+        "These units would exceed the open quantity on this line.",
+        409,
+      );
+    }
+    if (
+      action === "return" &&
+      changes.length > line.fulfilledQuantity - line.returnedQuantity
+    ) {
+      throw new OrderOperationError(
+        "These units exceed the returnable quantity on this line.",
+        409,
+      );
+    }
+    if (!changes.length) return { changed: 0, movementIds: [] as string[] };
+
+    const changingUnitIds = changes.map((change) => change.unit.id);
+    const [activeAssignment, installation] = await Promise.all([
+      transaction
+        .select({ id: inventoryAssignments.id })
+        .from(inventoryAssignments)
+        .where(
+          and(
+            eq(inventoryAssignments.organizationId, organizationId),
+            inArray(inventoryAssignments.stockUnitId, changingUnitIds),
+            eq(inventoryAssignments.status, "active"),
+          ),
+        )
+        .limit(1),
+      transaction
+        .select({ id: assemblyBuildComponents.id })
+        .from(assemblyBuildComponents)
+        .where(
+          and(
+            eq(assemblyBuildComponents.organizationId, organizationId),
+            inArray(assemblyBuildComponents.componentUnitId, changingUnitIds),
+          ),
+        )
+        .limit(1),
+    ]);
+    if (activeAssignment.length) {
+      throw new OrderOperationError(
+        "One of these units has an active inventory assignment.",
+        409,
+      );
+    }
+    if (installation.length) {
+      throw new OrderOperationError(
+        "One of these units is installed in an assembly.",
+        409,
+      );
+    }
+
+    const movementIds: string[] = [];
+    const now = new Date();
+    for (const change of changes) {
+      await transaction
+        .update(stockUnits)
+        .set({
+          locationResourceId: change.nextLocationResourceId,
+          lastMovedAt: occurredAt,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(stockUnits.organizationId, organizationId),
+            eq(stockUnits.id, change.unit.id),
+          ),
+        );
+      if (action === "issue") {
+        await transaction.insert(orderLineUnits).values({
+          organizationId,
+          orderLineId: lineId,
+          stockUnitId: change.unit.id,
+          status: "fulfilled",
+          reservedAt: occurredAt,
+          fulfilledAt: occurredAt,
+          createdBy: actor,
+          updatedBy: actor,
+        });
+      } else {
+        await transaction
+          .update(orderLineUnits)
+          .set({
+            status: "returned",
+            returnedAt: occurredAt,
+            updatedBy: actor,
+            updatedAt: now,
+          })
+          .where(eq(orderLineUnits.id, change.link!.id));
+      }
+      const [movement] = await transaction
+        .insert(stockMovements)
+        .values({
+          organizationId,
+          resourceId: resource.id,
+          unitId: change.unit.id,
+          orderLineId: line.id,
+          contactId: order.contactId,
+          delta: 0,
+          quantity: 1,
+          totalPriceCents: null,
+          priceCurrency: null,
+          balanceAfter: resource.quantity,
+          type: "transfer",
+          reason: `${action === "issue" ? "Issued" : "Returned"} ${change.unit.code} ${action === "issue" ? "to" : "from"} ${store.name} for ${order.reference ?? order.contactName}`.slice(
+            0,
+            240,
+          ),
+          note: input.note ?? "",
+          location: change.unit.location,
+          fromLocationResourceId:
+            action === "issue"
+              ? settings.centralWarehouseResourceId
+              : store.locationResourceId,
+          toLocationResourceId:
+            action === "issue"
+              ? store.locationResourceId
+              : settings.centralWarehouseResourceId,
+          occurredAt,
+          createdBy: actor,
+        })
+        .returning();
+      movementIds.push(movement.id);
+    }
+    await transaction
+      .update(orderLines)
+      .set({
+        ...(action === "issue"
+          ? { fulfilledQuantity: line.fulfilledQuantity + changes.length }
+          : { returnedQuantity: line.returnedQuantity + changes.length }),
+        updatedAt: new Date(),
+      })
+      .where(eq(orderLines.id, line.id));
+    const currentLines = await transaction
+      .select({
+        orderedQuantity: orderLines.orderedQuantity,
+        fulfilledQuantity: orderLines.fulfilledQuantity,
+        returnedQuantity: orderLines.returnedQuantity,
+      })
+      .from(orderLines)
+      .where(
+        and(
+          eq(orderLines.organizationId, organizationId),
+          eq(orderLines.orderId, orderId),
+        ),
+      );
+    const status = deriveOrderStatus(
+      order.type,
+      order.status,
+      currentLines,
+      order.expectedAt,
+    );
+    await transaction
+      .update(orders)
+      .set({ status, updatedAt: new Date() })
+      .where(eq(orders.id, order.id));
+    const movementRows = await transaction
+      .select()
+      .from(stockMovements)
+      .where(inArray(stockMovements.id, movementIds));
+    await enqueueStockMovementWebhookEvents(transaction, movementRows);
+    return { changed: changes.length, movementIds };
+  });
+
+  return {
+    ...outcome,
+    order: await getOrder(organizationId, orderId),
+    units: await listOrderLineUnits(organizationId, orderId, lineId),
+  };
+}
+
 export async function executeOrderLineUnitAction(
   organizationId: string,
   orderId: string,
@@ -1104,6 +2014,16 @@ export async function executeOrderLineUnitAction(
     orderId,
     lineId,
   );
+  if (initial.order.storeId) {
+    return executeStoreOrderLineUnitAction(
+      organizationId,
+      orderId,
+      lineId,
+      initial,
+      input,
+      actor,
+    );
+  }
   assertSerializedActionAllowed(initial.order, input.action);
   const handover = await prepareOrderHandover(initial.order.type, input.action, input.handover);
   const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();

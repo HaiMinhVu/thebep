@@ -52,6 +52,7 @@ export const UI_NAMESPACES = [
   "loans",
   "batch",
   "share",
+  "franchise",
 ] as const;
 
 const i18nConfig: I18nConfig = {

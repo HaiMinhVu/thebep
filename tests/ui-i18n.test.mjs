@@ -181,6 +181,7 @@ test("the locale and organization proxy is scoped to application routes", async 
     "/notifications/:path*",
     "/requests/:path*",
     "/settings/:path*",
+    "/franchise/:path*",
     "/((?!api(?:/|$)|_next(?:/|$)).*)",
   ];
   const matcherBlock = source.match(/matcher:\s*\[([\s\S]*?)\]/)?.[1];

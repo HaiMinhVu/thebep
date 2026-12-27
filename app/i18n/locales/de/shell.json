@@ -40,7 +40,11 @@
     "loans": "Ausleihen",
     "settings": "Einstellungen",
     "stockForecast": "Bestandsprognose",
-    "roomBookings": "Raumbuchung"
+    "roomBookings": "Raumbuchung",
+    "franchise": "Franchise-Portal",
+    "franchiseOrders": "Bestellungen",
+    "franchiseCatalog": "Katalog",
+    "franchiseStock": "Filialbestand"
   },
   "notifications": {
     "title": "Benachrichtigungen",
@@ -147,6 +151,10 @@
       "notifications": {
         "label": "Benachrichtigungen",
         "description": "Ruhige Hinweise und Übersichten konfigurieren"
+      },
+      "franchisees": {
+        "label": "Franchisenehmer & Filialen",
+        "description": "Franchise-Logins, Filialen und Zentrallager"
       },
       "actionFlows": {
         "label": "Action Flows",

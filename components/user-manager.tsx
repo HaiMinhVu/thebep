@@ -334,7 +334,7 @@ export function UserManager() {
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
-                  minLength={12}
+                  minLength={6}
                   maxLength={72}
                   autoComplete="new-password"
                   placeholder={t("users.passwordPlaceholder")}
@@ -519,7 +519,7 @@ export function UserManager() {
                   value={resetPassword}
                   onChange={(event) => setResetPassword(event.target.value)}
                   required
-                  minLength={12}
+                  minLength={6}
                   maxLength={72}
                   autoComplete="new-password"
                   autoFocus

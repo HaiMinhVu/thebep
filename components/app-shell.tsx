@@ -8,6 +8,7 @@ import { usePathname } from "next/navigation";
 import { useT } from "next-i18next/client";
 import {
   ArrowRight,
+  Boxes,
   Camera,
   ChevronDown,
   ChevronRight,
@@ -190,6 +191,24 @@ const navigation: NavigationItem[] = [
   },
 ];
 
+const franchiseNavigation: NavigationItem[] = [
+  {
+    labelKey: "navigation.franchiseOrders",
+    href: "/franchise/orders",
+    icon: ClipboardList,
+  },
+  {
+    labelKey: "navigation.franchiseCatalog",
+    href: "/franchise/catalog",
+    icon: PackageOpen,
+  },
+  {
+    labelKey: "navigation.franchiseStock",
+    href: "/franchise/stock",
+    icon: Boxes,
+  },
+];
+
 const pageNames: Record<string, string> = {
   bookings: "navigation.roomBookings",
   dashboard: "navigation.overview",
@@ -203,6 +222,7 @@ const pageNames: Record<string, string> = {
   duplicates: "navigation.duplicates",
   notifications: "navigation.notifications",
   settings: "navigation.settings",
+  franchise: "navigation.franchise",
 };
 
 function isPathActive(pathname: string, href: string) {
@@ -231,6 +251,7 @@ const settingsPageNames: Record<string, string> = {
   woocommerce: "settings.items.woocommerce.label",
   webhooks: "settings.items.webhooks.label",
   api: "settings.items.api.label",
+  franchisees: "settings.items.franchisees.label",
 };
 
 const SIDEBAR_EXPANDED_STORAGE_KEY = "open-inventory.sidebar.expanded";
@@ -417,6 +438,7 @@ function SidebarContent({
   user,
   organization,
   organizations,
+  franchisee,
   onNavigate,
   showCreateMenu = true,
 }: {
@@ -425,15 +447,17 @@ function SidebarContent({
   user: ShellUser;
   organization: ActiveOrganization;
   organizations: OrganizationMembershipSummary[];
+  franchisee?: { id: string; name: string | null } | null;
   onNavigate?: () => void;
   showCreateMenu?: boolean;
 }) {
   const { t } = useT(["shell", "common"]);
   const navigationIdPrefix = useId().replaceAll(":", "");
+  const navigationItems = franchisee ? franchiseNavigation : navigation;
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () =>
       new Set(
-        navigation
+        navigationItems
           .filter(
             (item) =>
               item.children?.length && isNavigationItemActive(pathname, item),
@@ -456,7 +480,7 @@ function SidebarContent({
               new Set([
                 ...current,
                 ...restored.filter((value): value is string =>
-                  navigation.some((item) => item.href === value),
+                  navigationItems.some((item) => item.href === value),
                 ),
               ]),
           );
@@ -470,7 +494,7 @@ function SidebarContent({
   }, []);
 
   useEffect(() => {
-    const activeGroup = navigation.find(
+    const activeGroup = navigationItems.find(
       (item) =>
         item.children?.length && isNavigationItemActive(pathname, item),
     );
@@ -504,7 +528,7 @@ function SidebarContent({
     <div className="flex h-full flex-col bg-surface-subtle">
       <div className="flex h-[68px] items-center px-5">
         <Link
-          href="/inventory"
+          href={franchisee ? "/franchise/orders" : "/inventory"}
           onClick={onNavigate}
           className="flex min-w-0 items-center gap-2.5 rounded-lg text-foreground"
         >
@@ -524,17 +548,19 @@ function SidebarContent({
         </div>
       ) : null}
 
-      {showCreateMenu ? <CreateMenu user={user} onNavigate={onNavigate} /> : null}
+      {showCreateMenu && !franchisee ? <CreateMenu user={user} onNavigate={onNavigate} /> : null}
 
       <nav
         className="scrollbar-thin mt-6 min-h-0 flex-1 overflow-y-auto px-3 pb-3"
         aria-label={t("navigation.mainLabel")}
       >
         <p className="mb-2 px-2.5 text-[11px] font-semibold uppercase tracking-[0.13em] text-sidebar-muted">
-          {t("sections.workspace")}
+          {franchisee
+            ? (franchisee.name || t("navigation.franchise"))
+            : t("sections.workspace")}
         </p>
         <div className="space-y-0.5">
-          {navigation
+          {navigationItems
             .map((item) => ({
               ...item,
               visibleChildren: item.children?.filter(
@@ -658,6 +684,7 @@ function SidebarContent({
       </nav>
 
       <div className="border-t border-border p-3">
+        {!franchisee ? (
         <Link
           href="/settings"
           onClick={onNavigate}
@@ -684,6 +711,7 @@ function SidebarContent({
           />
           {t("navigation.settings")}
         </Link>
+        ) : null}
         <div className="flex items-center gap-2.5 rounded-xl px-2 py-2">
           <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-soft text-[11px] font-bold text-brand">
             {initials(user.name, user.email, t("user.generic"))}
@@ -722,6 +750,7 @@ export function AppShell({
   organization,
   organizations,
   websiteUrl,
+  franchisee = null,
 }: {
   children: React.ReactNode;
   branding: AppBranding;
@@ -730,6 +759,7 @@ export function AppShell({
   organization: ActiveOrganization;
   organizations: OrganizationMembershipSummary[];
   websiteUrl: string;
+  franchisee?: { id: string; name: string | null } | null;
 }) {
   const pathname = usePathname();
   const scopedPathname = stripOrganizationPathname(pathname);
@@ -759,7 +789,19 @@ export function AppShell({
       ? "/operations/purchases"
       : navigationSection === "locations"
         ? "/map"
-        : `/${section}`;
+        : navigationSection === "franchise"
+          ? "/franchise/orders"
+          : `/${section}`;
+  const franchisePageName =
+    section === "franchise"
+      ? t(
+          pathSegments[1] === "catalog"
+            ? "navigation.franchiseCatalog"
+            : pathSegments[1] === "stock"
+              ? "navigation.franchiseStock"
+              : "navigation.franchiseOrders",
+        )
+      : undefined;
   const settingsPageKey =
     section === "settings" && pathSegments[1]
       ? settingsPageNames[pathSegments[1]]
@@ -808,6 +850,7 @@ export function AppShell({
       : undefined;
   const nestedPageName =
     settingsPageName ??
+    franchisePageName ??
     inventoryNestedPageName ??
     stockNestedPageName ??
     operationsNestedPageName ??
@@ -823,12 +866,14 @@ export function AppShell({
     inventoryItemHref && inventoryItemBreadcrumb?.href === inventoryItemHref
       ? inventoryItemBreadcrumb
       : null;
-  const showGlobalSearch = scopedPathname !== "/inventory";
-  const mobileNavigation = navigation.filter(
-    (item) =>
-      ["/inventory", "/operations/purchases", "/map"].includes(item.href) &&
-      (!item.permission || user.permissions.includes(item.permission)),
-  );
+  const showGlobalSearch = !franchisee && scopedPathname !== "/inventory";
+  const mobileNavigation = franchisee
+    ? franchiseNavigation
+    : navigation.filter(
+        (item) =>
+          ["/inventory", "/operations/purchases", "/map"].includes(item.href) &&
+          (!item.permission || user.permissions.includes(item.permission)),
+      );
   const moreActive = !mobileNavigation.some((item) =>
     isNavigationItemActive(scopedPathname, item),
   );
@@ -889,6 +934,7 @@ export function AppShell({
           user={user}
           organization={organization}
           organizations={organizations}
+          franchisee={franchisee}
         />
       </aside>
 
@@ -922,6 +968,7 @@ export function AppShell({
               user={user}
               organization={organization}
               organizations={organizations}
+              franchisee={franchisee}
               onNavigate={closeMobileNavigation}
               showCreateMenu={false}
             />
@@ -1060,10 +1107,12 @@ export function AppShell({
                 </button>
               </form>
             ) : null}
-            <div className="lg:hidden">
-              <CreateMenu user={user} variant="compact" />
-            </div>
-            <NotificationBell />
+            {!franchisee ? (
+              <div className="lg:hidden">
+                <CreateMenu user={user} variant="compact" />
+              </div>
+            ) : null}
+            {!franchisee ? <NotificationBell /> : null}
           </div>
         </header>
 

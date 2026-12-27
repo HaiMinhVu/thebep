@@ -73,6 +73,12 @@ export default async function DashboardLayout({
       `${organizationPath(organizationIdentity.organization.slug, stripOrganizationPathname(pathname))}${query ? `?${query}` : ""}`,
     );
   }
+  if (identity.franchiseeId) {
+    const internalPath = stripOrganizationPathname(pathname);
+    if (!internalPath.startsWith("/franchise/")) {
+      redirect(organizationPath(organizationIdentity.organization.slug, "/franchise/orders"));
+    }
+  }
   const organizations = organizationIdentity.organizations?.length
     ? organizationIdentity.organizations
     : [
@@ -101,6 +107,11 @@ export default async function DashboardLayout({
         organization={organizationIdentity.organization}
         organizations={organizations}
         websiteUrl={websiteUrl}
+        franchisee={
+          identity.franchiseeId
+            ? { id: identity.franchiseeId, name: identity.franchiseeName }
+            : null
+        }
         user={{
           name: identity.name,
           email: identity.subject,

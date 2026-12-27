@@ -59,6 +59,11 @@
       "metaDescription": "Öffentliche Links für das Inventar erstellen und verwalten.",
       "description": "Veröffentliche das gesamte Inventar, eine gefilterte Ansicht oder einen einzelnen Eintrag über einen widerrufbaren Link."
     },
+    "franchisees": {
+      "title": "Franchisenehmer & Filialen",
+      "metaDescription": "Franchise-Logins, Filialen und das Zentrallager verwalten.",
+      "description": "Erstelle ein Login pro Franchisenehmer, ordne Filialen ihren Lagerorten zu und wähle das Zentrallager, das Bestellungen erfüllt."
+    },
     "notifications": {
       "title": "Benachrichtigungen",
       "metaDescription": "Inventarhinweise und Zusammenfassungen konfigurieren.",
@@ -910,7 +915,7 @@
     "email": "E-Mail-Adresse",
     "emailPlaceholder": "ada@beispiel.de",
     "temporaryPassword": "Temporäres Passwort",
-    "passwordPlaceholder": "Mindestens 12 Zeichen",
+    "passwordPlaceholder": "Mindestens 6 Zeichen",
     "showPassword": "Passwort anzeigen",
     "hidePassword": "Passwort ausblenden",
     "role": "Rolle",

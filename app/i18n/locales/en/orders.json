@@ -27,6 +27,8 @@
     "create": "Create order",
     "cancel": "Cancel",
     "cancelOrder": "Cancel order",
+    "editOrder": "Edit order",
+    "saveOrder": "Save changes",
     "removeLine": "Remove {{name}}",
     "manageUnits": "Serial numbers",
     "reserve": "Reserve",
@@ -156,6 +158,7 @@
     "issue": "Issued {{quantity}} × {{name}}.",
     "return": "Returned {{quantity}} × {{name}}.",
     "cancelled": "Order cancelled.",
+    "updated": "Order updated.",
     "unit": {
       "reserve": "Reserved {{code}}.",
       "release": "Released {{code}} back to stock.",

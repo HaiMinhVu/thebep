@@ -40,7 +40,11 @@
     "loans": "Loans",
     "settings": "Settings",
     "stockForecast": "Stock forecast",
-    "roomBookings": "Room booking"
+    "roomBookings": "Room booking",
+    "franchise": "Franchise portal",
+    "franchiseOrders": "Orders",
+    "franchiseCatalog": "Catalog",
+    "franchiseStock": "Store stock"
   },
   "notifications": {
     "title": "Notifications",
@@ -147,6 +151,10 @@
       "notifications": {
         "label": "Notifications",
         "description": "Configure quiet alerts and digests"
+      },
+      "franchisees": {
+        "label": "Franchisees & stores",
+        "description": "Franchisee logins, stores, and central warehouse"
       },
       "actionFlows": {
         "label": "Action flows",

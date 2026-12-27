@@ -79,6 +79,14 @@ export const orderCreateSchema = z
     }
   });
 
+export const orderPatchLineSchema = z
+  .object({
+    resourceId: z.string().uuid(),
+    quantity: z.number().int().min(1).max(2_000_000_000),
+    note: z.string().trim().max(20_000).optional(),
+  })
+  .strict();
+
 export const orderPatchSchema = z
   .object({
     contactId: z.string().uuid().optional(),
@@ -87,11 +95,22 @@ export const orderPatchSchema = z
     orderedAt: z.string().datetime().optional(),
     expectedAt: z.string().datetime().nullable().optional(),
     note: z.string().trim().max(20_000).optional(),
+    lines: z.array(orderPatchLineSchema).min(1).max(100).optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, {
     message: "Provide at least one order change.",
-  });
+  })
+  .refine(
+    (value) =>
+      !value.lines ||
+      new Set(value.lines.map((line) => line.resourceId)).size ===
+        value.lines.length,
+    {
+      path: ["lines"],
+      message: "Each inventory item may appear only once in an order.",
+    },
+  );
 
 export const orderLineMovementSchema = z
   .object({

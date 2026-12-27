@@ -23,6 +23,7 @@ import {
   HandCoins,
   LoaderCircle,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -179,6 +180,24 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
   const createKey = useRef<string | null>(null);
   const [handoverAction, setHandoverAction] = useState<{ order: Order; line: OrderLine; action: "issue" | "return"; unitId?: string; quantity?: number } | null>(null);
   const movementKeys = useRef(new Map<string, string>());
+  const [editOrderId, setEditOrderId] = useState<string | null>(null);
+  const [editReference, setEditReference] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editLines, setEditLines] = useState<
+    Array<{
+      key: string;
+      resourceId: string;
+      resourceName: string;
+      resourceSubtitle?: string | null;
+      resourceSku: string | null;
+      quantity: string;
+      note: string;
+    }>
+  >([]);
+  const [editItemQuery, setEditItemQuery] = useState("");
+  const [editItemResults, setEditItemResults] = useState<ClientResource[]>([]);
+  const [editSearching, setEditSearching] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -243,11 +262,45 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
     };
   }, [draftLines, itemQuery]);
 
+  useEffect(() => {
+    if (!editOrderId) return;
+    const query = editItemQuery.trim();
+    if (query.length < 2) {
+      setEditItemResults([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setEditSearching(true);
+      try {
+        const params = new URLSearchParams({ q: query, page: "1", pageSize: "8" });
+        const payload = await fetchJson<{ resources: ClientResource[] }>(
+          `/api/v1/resources?${params}`,
+          { signal: controller.signal },
+        );
+        const selected = new Set(editLines.map((line) => line.resourceId));
+        setEditItemResults(
+          (payload.resources ?? []).filter((resource) => !selected.has(resource.id)),
+        );
+      } catch (searchError) {
+        if (!(searchError instanceof DOMException && searchError.name === "AbortError")) {
+          setEditItemResults([]);
+        }
+      } finally {
+        setEditSearching(false);
+      }
+    }, 250);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [editItemQuery, editLines, editOrderId]);
+
   const visibleOrders = useMemo(() => {
     const query = list.config.query.trim().toLocaleLowerCase(locale);
     return orderListItems(orders.filter((order) => {
       if (list.config.filters.status !== "all" && order.status !== list.config.filters.status) return false;
-      return !query || [order.contactName, order.reference, order.note, ...order.lines.map((line) => line.resourceName)].filter(Boolean).join(" ").toLocaleLowerCase(locale).includes(query);
+      return !query || [order.contactName, order.storeName, order.franchiseeName, order.reference, order.note, ...order.lines.map((line) => line.resourceName)].filter(Boolean).join(" ").toLocaleLowerCase(locale).includes(query);
     }), list.config, { contactName: (order) => order.contactName, reference: (order) => order.reference, orderedAt: (order) => order.orderedAt, expectedAt: (order) => order.expectedAt, status: (order) => order.status, quantity: (order) => order.totalQuantity }, locale);
   }, [orders, list.config, locale]);
 
@@ -480,10 +533,90 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "cancelled" }),
       });
+      if (editOrderId === order.id) setEditOrderId(null);
       await load(true);
       setNotice(t("notices.cancelled"));
     } catch (cancelError) {
       setError(cancelError instanceof Error ? cancelError.message : t("errors.update"));
+    }
+  }
+
+  function startEdit(order: Order) {
+    setEditOrderId(order.id);
+    setEditReference(order.reference ?? "");
+    setEditNote(order.note);
+    setEditLines(
+      order.lines.map((line) => ({
+        key: line.id,
+        resourceId: line.resourceId,
+        resourceName: line.resourceName,
+        resourceSubtitle: line.resourceSubtitle,
+        resourceSku: line.resourceSku,
+        quantity: String(line.quantity),
+        note: line.note,
+      })),
+    );
+    setEditItemQuery("");
+    setEditItemResults([]);
+    setError(null);
+    setNotice(null);
+  }
+
+  function addEditItem(resource: ClientResource) {
+    setEditLines((current) => [
+      ...current,
+      {
+        key: randomId(),
+        resourceId: resource.id,
+        resourceName: resource.name,
+        resourceSubtitle: resource.subtitle,
+        resourceSku: resource.sku,
+        quantity: "1",
+        note: "",
+      },
+    ]);
+    setEditItemQuery("");
+    setEditItemResults([]);
+  }
+
+  async function saveEdit(order: Order) {
+    setError(null);
+    setNotice(null);
+    const lines = editLines.map((line) => ({
+      resourceId: line.resourceId,
+      quantity: Number(line.quantity),
+      note: line.note.trim() || undefined,
+    }));
+    if (
+      !lines.length ||
+      lines.some(
+        (line) => !Number.isInteger(line.quantity) || line.quantity < 1,
+      ) ||
+      new Set(lines.map((line) => line.resourceId)).size !== lines.length
+    ) {
+      setError(t("errors.invalidLines"));
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await fetchJson(`/api/v1/orders/${order.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference: editReference.trim() || null,
+          note: editNote,
+          lines,
+        }),
+      });
+      setEditOrderId(null);
+      await load(true);
+      setNotice(t("notices.updated"));
+    } catch (updateError) {
+      setError(
+        updateError instanceof Error ? updateError.message : t("errors.update"),
+      );
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -620,12 +753,116 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
               return (
                 <article data-list-card key={order.id}>
                   <button data-list-row type="button" onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(order.id)) next.delete(order.id); else next.add(order.id); return next; })} className="flex w-full items-center justify-between gap-4 px-4 py-4 text-left hover:bg-surface-hover sm:px-5">
-                    <span className="min-w-0"><span className="flex flex-wrap items-center gap-2"><strong className="truncate text-sm text-foreground">{order.contactName}</strong><Badge tone={statusTone(order.status)}>{t(`status.${order.status}`)}</Badge></span><span className="mt-1 block text-xs text-muted">{order.reference || order.id.slice(0, 8)} · {formatDate(order.orderedAt, locale)}{order.expectedAt ? ` · ${t("list.due", { date: formatDate(order.expectedAt, locale) })}` : ""}</span></span>
+                    <span className="min-w-0"><span className="flex flex-wrap items-center gap-2"><strong className="truncate text-sm text-foreground">{order.contactName}</strong>{order.storeName ? <Badge tone="brand">{order.storeName}</Badge> : null}{order.franchiseeName ? <span className="text-xs text-muted">{order.franchiseeName}</span> : null}<Badge tone={statusTone(order.status)}>{t(`status.${order.status}`)}</Badge></span><span className="mt-1 block text-xs text-muted">{order.reference || order.id.slice(0, 8)} · {formatDate(order.orderedAt, locale)}{order.expectedAt ? ` · ${t("list.due", { date: formatDate(order.expectedAt, locale) })}` : ""}</span></span>
                     <span className="flex shrink-0 items-center gap-3"><span className="text-xs text-muted">{t("list.progress", { fulfilled: order.totalFulfilled, total: order.totalQuantity })}</span>{open ? <ChevronUp className="size-4 text-muted" /> : <ChevronDown className="size-4 text-muted" />}</span>
                   </button>
                   {open ? (
                     <div className="border-t border-border bg-surface-subtle">
                       {order.note ? <p className="border-b border-border px-5 py-3 text-xs text-muted">{order.note}</p> : null}
+                      {editOrderId === order.id ? (
+                        <div className="space-y-3 border-b border-border bg-surface px-4 py-4 sm:px-5">
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <Field label={t("fields.reference")}>
+                              <Input
+                                value={editReference}
+                                maxLength={160}
+                                onChange={(event) => setEditReference(event.target.value)}
+                              />
+                            </Field>
+                            <Field label={t("fields.note")}>
+                              <Input
+                                value={editNote}
+                                maxLength={20_000}
+                                onChange={(event) => setEditNote(event.target.value)}
+                              />
+                            </Field>
+                          </div>
+                          <div className="space-y-2">
+                            {editLines.map((line) => (
+                              <div key={line.key} className="grid gap-3 rounded-xl border border-border bg-surface-subtle p-3 sm:grid-cols-[minmax(180px,1fr)_110px_minmax(140px,1fr)_auto] sm:items-end">
+                                <div className="min-w-0 self-center">
+                                  <p className="truncate text-sm font-semibold text-foreground">
+                                    <ResourceTitle resource={{ name: line.resourceName, subtitle: line.resourceSubtitle }} />
+                                  </p>
+                                  <p className="truncate text-xs text-muted">{line.resourceSku || t("fields.noSku")}</p>
+                                </div>
+                                <Field label={t("fields.quantity")} required>
+                                  <NumberInput
+                                    min="1"
+                                    step="1"
+                                    inputMode="numeric"
+                                    value={line.quantity}
+                                    onChange={(event) =>
+                                      setEditLines((current) =>
+                                        current.map((entry) =>
+                                          entry.key === line.key
+                                            ? { ...entry, quantity: event.target.value }
+                                            : entry,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field label={t("fields.lineNote")}>
+                                  <Input
+                                    value={line.note}
+                                    maxLength={20_000}
+                                    onChange={(event) =>
+                                      setEditLines((current) =>
+                                        current.map((entry) =>
+                                          entry.key === line.key
+                                            ? { ...entry, note: event.target.value }
+                                            : entry,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <IconButton
+                                  variant="danger"
+                                  aria-label={t("actions.removeLine", { name: line.resourceName })}
+                                  disabled={editLines.length <= 1}
+                                  onClick={() =>
+                                    setEditLines((current) =>
+                                      current.filter((entry) => entry.key !== line.key),
+                                    )
+                                  }
+                                >
+                                  <X className="size-4" />
+                                </IconButton>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="relative">
+                            <SearchInput
+                              aria-label={t("fields.searchInventory")}
+                              loading={editSearching}
+                              value={editItemQuery}
+                              onChange={(event) => setEditItemQuery(event.target.value)}
+                              placeholder={t("fields.searchInventory")}
+                            />
+                            {editItemQuery.trim().length >= 2 ? (
+                              <div className="absolute inset-x-0 top-[calc(100%+6px)] z-20 max-h-56 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-lg">
+                                {editItemResults.length ? editItemResults.map((resource) => (
+                                  <button key={resource.id} type="button" onClick={() => addEditItem(resource)} className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-surface-hover">
+                                    <span className="min-w-0"><span className="block truncate text-sm font-semibold text-foreground"><ResourceTitle resource={resource} /></span><span className="text-xs text-muted">{resource.sku || t("fields.noSku")}</span></span>
+                                    <Plus className="size-4 shrink-0 text-brand" />
+                                  </button>
+                                )) : <p className="px-3 py-3 text-center text-sm text-muted">{t("empty.noInventory")}</p>}
+                              </div>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Button size="sm" variant="secondary" onClick={() => setEditOrderId(null)}>
+                              {t("actions.cancel")}
+                            </Button>
+                            <Button size="sm" disabled={savingEdit || !editLines.length} onClick={() => void saveEdit(order)}>
+                              {savingEdit ? <LoaderCircle className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                              {t("actions.saveOrder")}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
                       <div className="divide-y divide-border">
                         {order.lines.map((line) => {
                           const canIssue =
@@ -728,7 +965,7 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
                                                 </option>
                                               ))}
                                             </Select>
-                                            {canReserve ? (
+                                            {canReserve && !order.storeId ? (
                                               <Button
                                                 size="sm"
                                                 variant="secondary"
@@ -739,7 +976,7 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
                                                 {t("actions.reserve")}
                                               </Button>
                                             ) : null}
-                                            {canIssue && line.openReservationQuantity > 0 ? (
+                                            {canIssue && (order.storeId || line.openReservationQuantity > 0) ? (
                                               <Button
                                                 size="sm"
                                                 disabled={!selectedUnitId || actingUnitKey !== null}
@@ -773,7 +1010,7 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
                                                       {t("actions.issue")}
                                                     </Button>
                                                   ) : null}
-                                                  {unit.status === "reserved" ? (
+                                                  {unit.status === "reserved" && !order.storeId ? (
                                                     <Button size="sm" variant="ghost" disabled={actingUnitKey !== null} onClick={() => void applyUnitAction(order, line, "release", unit.stockUnitId)}>
                                                       {actingUnitKey === `${line.id}:${unit.stockUnitId}:release` ? <LoaderCircle className="size-3.5 animate-spin" /> : <X className="size-3.5" />}
                                                       {t("actions.release")}
@@ -811,7 +1048,36 @@ function TradeOrdersManager({ type }: { type: TradeOrderType }) {
                           reportNotice={setNotice}
                         />
                       ) : null}
-                      {!order.lines.some((line) => line.fulfilledQuantity > 0) && order.status !== "cancelled" ? <div className="flex justify-end border-t border-border px-5 py-3"><Button size="sm" variant="ghost" onClick={() => void cancel(order)}><X className="size-3.5" />{t("actions.cancelOrder")}</Button></div> : null}
+                      {(() => {
+                        const unfulfilled =
+                          !order.lines.some(
+                            (line) =>
+                              line.fulfilledQuantity > 0 ||
+                              line.returnedQuantity > 0,
+                          ) && order.status !== "cancelled";
+                        const canEditStoreOrder =
+                          Boolean(order.storeId) &&
+                          unfulfilled &&
+                          ["confirmed", "draft"].includes(order.status) &&
+                          editOrderId !== order.id;
+                        if (!unfulfilled && editOrderId !== order.id) return null;
+                        return (
+                          <div className="flex flex-wrap justify-end gap-2 border-t border-border px-5 py-3">
+                            {canEditStoreOrder ? (
+                              <Button size="sm" variant="secondary" onClick={() => startEdit(order)}>
+                                <Pencil className="size-3.5" />
+                                {t("actions.editOrder")}
+                              </Button>
+                            ) : null}
+                            {unfulfilled && editOrderId !== order.id ? (
+                              <Button size="sm" variant="ghost" onClick={() => void cancel(order)}>
+                                <X className="size-3.5" />
+                                {t("actions.cancelOrder")}
+                              </Button>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : null}
                 </article>

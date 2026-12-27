@@ -23,6 +23,7 @@ export const ORGANIZATION_ROUTE_ROOTS = new Set([
   "notifications",
   "requests",
   "settings",
+  "franchise",
 ]);
 
 // These top-level paths must stay available before a workspace is selected.

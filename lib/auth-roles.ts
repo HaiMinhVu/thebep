@@ -7,10 +7,14 @@ import {
 
 export type { ApiScope } from "@/lib/access-control-contract";
 
-export const roleScopes: Record<"admin" | "editor" | "viewer", ApiScope[]> = {
+export const roleScopes: Record<
+  "admin" | "editor" | "viewer" | "franchisee",
+  ApiScope[]
+> = {
   admin: scopesForPermissions(builtinRolePermissions.admin),
   editor: scopesForPermissions(builtinRolePermissions.editor),
   viewer: scopesForPermissions(builtinRolePermissions.viewer),
+  franchisee: scopesForPermissions(builtinRolePermissions.franchisee),
 };
 
 export function isUserRole(value: unknown): value is UserRole {
